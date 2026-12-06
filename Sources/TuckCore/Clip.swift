@@ -59,6 +59,27 @@ public struct Clip: Codable, Identifiable, Hashable, Sendable {
     public var cipher: Data?
 
     public var isSecret: Bool { kind == .secret }
+
+    public init(id: Int64, kind: ClipKind, title: String, body: String, rich: Data? = nil, image: String? = nil,
+                width: Int? = nil, height: Int? = nil, app: String? = nil, bundleID: String? = nil, hash: String,
+                size: Int64, pinned: Bool, created: Date, used: Date, cipher: Data? = nil) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.body = body
+        self.rich = rich
+        self.image = image
+        self.width = width
+        self.height = height
+        self.app = app
+        self.bundleID = bundleID
+        self.hash = hash
+        self.size = size
+        self.pinned = pinned
+        self.created = created
+        self.used = used
+        self.cipher = cipher
+    }
 }
 
 /// A clip before it is saved.

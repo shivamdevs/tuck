@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import TuckCore
+import TuckCore
 
 func tempStore() throws -> Store {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuck-test-\(UUID().uuidString)")
@@ -212,14 +212,21 @@ func tempStore() throws -> Store {
                               created: Date(), used: Date(timeIntervalSince1970: Double(i))))
         }
         idx.load(clips)
+        // Median of 7 timed runs per query after a warm-up, so one scheduling
+        // hiccup on a shared CI machine doesn't decide the result.
         var worst = 0.0
         for q in ["s", "sw", "swi", "swift", "notarize panel", "zzz-not-there", "kind:text faster", "#9999"] {
-            let t0 = DispatchTime.now().uptimeNanoseconds
-            _ = idx.search(SearchQuery(q))
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
-            worst = max(worst, ms)
+            let query = SearchQuery(q)
+            _ = idx.search(query)
+            var times: [Double] = []
+            for _ in 0..<7 {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                _ = idx.search(query)
+                times.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
+            }
+            worst = max(worst, times.sorted()[3])
         }
-        print("search benchmark: worst \(String(format: "%.2f", worst)) ms over 10,000 clips")
+        print("search benchmark: worst median \(String(format: "%.2f", worst)) ms over 10,000 clips")
         #expect(worst < 10, "search took \(worst) ms")
     }
 }

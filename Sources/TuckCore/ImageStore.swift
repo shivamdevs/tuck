@@ -55,7 +55,7 @@ public enum ImageStore {
         return .skip(reason: "image could not be made small enough")
     }
 
-    static func encode(_ img: CGImage, as type: UTType, quality: Double?) -> Data? {
+    public static func encode(_ img: CGImage, as type: UTType, quality: Double?) -> Data? {
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
         var props: [CFString: Any] = [:]

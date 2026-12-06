@@ -99,7 +99,7 @@ jobs:
           fi
 
       - name: Test
-        run: swift test
+        run: swift test -c release
 
       - name: Build universal app
         env:
