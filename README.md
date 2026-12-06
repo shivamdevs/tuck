@@ -18,10 +18,12 @@ Press **⇧⌘V** in any app, type a few letters, press **return**: the clip is 
 
 ```sh
 brew tap shivamdevs/tuck https://github.com/shivamdevs/tuck
-brew install --cask tuck
+brew install --cask shivamdevs/tuck/tuck
 ```
 
-This installs `Tuck.app` and the `tuck` command. Update with `brew upgrade --cask tuck`.
+Use the full name: Homebrew's own catalogue has an unrelated, disabled cask called `tuck`, and a plain `brew install --cask tuck` picks that one. Once installed, `brew upgrade` follows this tap.
+
+This installs `Tuck.app`, the `tuck` command and its zsh, bash and fish completions.
 
 Releases are signed ad hoc until there is a Developer ID, so the cask removes the download quarantine flag after installing. If you install from the zip on the Releases page instead, right-click Tuck.app and choose **Open** the first time.
 

@@ -476,7 +476,7 @@ struct AboutPane: View {
             }
         }
         Card {
-            SettingRow(title: "Updates", first: true) { Text("brew upgrade --cask tuck").font(.system(size: 12, design: .monospaced)).textSelection(.enabled) }
+            SettingRow(title: "Updates", first: true) { Text("brew upgrade --cask shivamdevs/tuck/tuck").font(.system(size: 12, design: .monospaced)).textSelection(.enabled) }
             SettingRow(title: "Command-line tool") { Text("tuck help").font(.system(size: 12, design: .monospaced)).textSelection(.enabled) }
             SettingRow(title: "Network") { Text("None. Tuck never connects to the internet.") }
             SettingRow(title: "History folder") {

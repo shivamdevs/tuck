@@ -27,6 +27,7 @@ Usage:
   tuck open [QUERY]                                Open the quick panel, optionally searching
   tuck stats [--json]                              Storage use by category
   tuck path                                        Print the history folder
+  tuck completion zsh|bash|fish                    Print a shell completion script
   tuck version | tuck help
 
 Secrets print only with --reveal, after Touch ID or your Mac password.
@@ -163,6 +164,22 @@ case "help", "-h", "--help":
 
 case "version", "-v", "--version":
     print("tuck \(version)")
+
+case "completion":
+    switch args.first ?? "" {
+    case "zsh": print(zshCompletion)
+    case "bash": print(bashCompletion)
+    case "fish": print(fishCompletion)
+    default: fail("usage: tuck completion zsh|bash|fish")
+    }
+
+case "__ids":
+    // For shell completion: recent clips as "ID<TAB>title". Never prints secret values.
+    let store = openStore()
+    for c in ((try? store.all()) ?? []).prefix(50) {
+        let t = c.isSecret ? "\(c.title) (locked)" : c.title
+        print("\(c.id)\t\(String(t.prefix(60)).replacingOccurrences(of: ":", with: "\\:"))")
+    }
 
 case "path":
     print(TuckPaths.root.path)

@@ -34,6 +34,11 @@ cp "$BIN/tuck" "$APP/Contents/Helpers/tuck"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+mkdir -p "$APP/Contents/Resources/completions"
+for sh in zsh bash fish; do
+  case $sh in zsh) f=_tuck ;; bash) f=tuck.bash ;; fish) f=tuck.fish ;; esac
+  "$BIN/tuck" completion "$sh" > "$APP/Contents/Resources/completions/$f"
+done
 
 if [ -n "${DEVELOPER_ID:-}" ]; then
   echo "==> signing with $DEVELOPER_ID"

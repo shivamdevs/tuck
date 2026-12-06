@@ -14,15 +14,18 @@ cask "tuck" do
   desc "Keyboard-first clipboard history with Touch ID-locked secrets"
   homepage "https://github.com/shivamdevs/tuck"
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Tuck.app"
   binary "#{appdir}/Tuck.app/Contents/Helpers/tuck"
+  zsh_completion "#{appdir}/Tuck.app/Contents/Resources/completions/_tuck"
+  bash_completion "#{appdir}/Tuck.app/Contents/Resources/completions/tuck.bash"
+  fish_completion "#{appdir}/Tuck.app/Contents/Resources/completions/tuck.fish"
 
   # Releases are signed ad hoc until there is a Developer ID. Without this,
   # Gatekeeper refuses to open the app downloaded by Homebrew.
-  postflight do
-    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/Tuck.app"]
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Tuck.app"]
   end
 
   uninstall quit: "io.github.shivamdevs.tuck"
