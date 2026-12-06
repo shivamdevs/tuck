@@ -1,0 +1,118 @@
+name: Release
+
+# Two ways to cut a release:
+#   1. Actions → Release → Run workflow → pick patch / minor / major
+#   2. git tag v1.2.3 && git push origin v1.2.3
+#
+# Optional signing (all five secrets, or none for an ad hoc build):
+#   DEVELOPER_ID_P12        base64 of the "Developer ID Application" .p12
+#   DEVELOPER_ID_P12_PASSWORD
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarization
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last=$(git tag -l 'v*' --sort=-v:refname | head -n 1)
+          last=${last:-v0.0.0}
+          IFS=. read -r major minor patch <<EOF
+          ${last#v}
+          EOF
+          case "${{ inputs.bump }}" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          next="v$major.$minor.$patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next" -m "$next"
+          git push origin "$next"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Import signing certificate
+        id: sign
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then echo "No certificate: ad hoc build"; exit 0; fi
+          kc="$RUNNER_TEMP/sign.keychain-db"
+          pw=$(uuidgen)
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
+          echo "identity=$id" >> "$GITHUB_OUTPUT"
+          if [ -n "$APPLE_ID" ]; then
+            xcrun notarytool store-credentials tuck-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --keychain "$kc"
+            echo "notary=tuck-notary" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test
+        run: swift test
+
+      - name: Build universal app
+        env:
+          DEVELOPER_ID: ${{ steps.sign.outputs.identity }}
+          NOTARY_PROFILE: ${{ steps.sign.outputs.notary }}
+        run: scripts/build-app.sh "${{ steps.tag.outputs.tag }}"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.tag.outputs.tag }}"
+          v="${tag#v}"
+          gh release create "$tag" "dist/Tuck-$v.zip" "dist/Tuck-$v.zip.sha256" \
+            --title "Tuck $v" --generate-notes --verify-tag
+
+      - name: Update Homebrew cask
+        run: |
+          tag="${{ steps.tag.outputs.tag }}"
+          sha=$(cut -d' ' -f1 "dist/Tuck-${tag#v}.zip.sha256")
+          git fetch origin main
+          git checkout -B main origin/main
+          scripts/update-cask.sh "$tag" "$sha"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "chore(release): cask for $tag"
+          git push origin main

@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["Casks/**", "**.md", "docs/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Set the repository variable MAC_RUNNER to "self-hosted" to use your own Mac.
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: swift --version && sw_vers
+      - name: Unit tests and search benchmark
+        run: swift test
+      - name: Build the app (ad hoc, arm64)
+        run: ARCHS=arm64 scripts/build-app.sh ci
+      - name: CLI smoke test
+        run: |
+          export TUCK_HOME="$RUNNER_TEMP/tuck"
+          T=dist/Tuck.app/Contents/Helpers/tuck
+          $T add "hello from CI"
+          $T search hello | grep -q "hello from CI"
+          $T ls --json | grep -q '"kind" : "text"'
+          $T stats
