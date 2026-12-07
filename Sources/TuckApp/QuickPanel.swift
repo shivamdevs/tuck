@@ -3,8 +3,8 @@ import Carbon.HIToolbox
 import SwiftUI
 import TuckCore
 
-/// A borderless panel that takes keystrokes without activating Tuck, so the
-/// app you were typing in stays frontmost and receives the paste.
+/// The quick panel's window. Borderless, so no invisible title bar sits over
+/// the search field and the kind buttons and swallows their clicks.
 final class QuickPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -28,26 +28,54 @@ enum KindFilter: String, CaseIterable, Identifiable {
 
 @MainActor
 final class PanelState: ObservableObject {
-    @Published var query = "" { didSet { selection = 0; refresh() } }
-    @Published var filter: KindFilter = .all { didSet { selection = 0; refresh() } }
+    @Published var query = "" { didSet { if query != oldValue { changedSearch() } } }
+    @Published var filter: KindFilter = .all { didSet { if filter != oldValue { changedSearch() } } }
     @Published var selection = 0
     @Published private(set) var results: [Clip] = []
     @Published private(set) var ms: Double = 0
     @Published var toast: String?
     @Published var revealed: [Int64: String] = [:]
     @Published var focusToken = UUID()
+    /// Suggestions for the word being typed (`app:sa` → Safari, Slack).
+    @Published private(set) var completions: [QueryCompletion] = []
+    @Published var completionIndex = 0
+    /// App names in the history, most used first, for `app:` suggestions.
+    private var appNames: [String] = []
     var targetAppName = "the front app"
     let model = AppModel.shared
+    private var quiet = false
 
     var terms: [String] { SearchQuery(query).terms }
     var current: Clip? { results.indices.contains(selection) ? results[selection] : nil }
+
+    private func changedSearch() {
+        guard !quiet else { return }
+        selection = 0
+        refresh()
+    }
+
+    /// Clears the search and sets the kind filter with a single refresh.
+    func reset(filter f: KindFilter) {
+        var uses: [String: Int] = [:]
+        for c in model.clips.values { if let a = c.app { uses[a, default: 0] += 1 } }
+        appNames = uses.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
+        quiet = true
+        query = ""
+        filter = f
+        quiet = false
+        selection = 0
+        refresh()
+    }
 
     func refresh() {
         let r = model.search(query, kinds: filter.kinds)
         results = r.clips
         ms = r.ms
         if selection >= results.count { selection = max(0, results.count - 1) }
-        revealed = revealed.filter { id, _ in model.clips[id].map(model.isUnlocked) ?? false }
+        let next = QueryCompletion.complete(query, apps: appNames)
+        if next != completions { completions = next; completionIndex = 0 }
+        let kept = revealed.filter { id, _ in model.clips[id].map(model.isUnlocked) ?? false }
+        if kept.count != revealed.count { revealed = kept }
     }
 
     func move(_ delta: Int) {
@@ -55,9 +83,22 @@ final class PanelState: ObservableObject {
         selection = min(max(0, selection + delta), results.count - 1)
     }
 
-    func addOperator(_ op: String) {
-        let base = query.trimmingCharacters(in: .whitespaces)
-        query = (base.isEmpty ? op : base + " " + op) + " "
+    /// Adds a search operator, or removes it if it is already there.
+    func toggleOperator(_ op: String) {
+        var words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        if let i = words.firstIndex(where: { $0.lowercased() == op.lowercased() }) {
+            words.remove(at: i)
+            query = words.joined(separator: " ")
+        } else {
+            query = (words + [op]).joined(separator: " ") + (op.hasSuffix(":") ? "" : " ")
+        }
+        focusToken = UUID()
+    }
+
+    /// Replaces the word being typed with a suggestion.
+    func accept(_ c: QueryCompletion) {
+        query = c.applied(to: query)
+        focusToken = UUID()
     }
 
     func flash(_ s: String) {
@@ -72,20 +113,27 @@ final class PanelState: ObservableObject {
 final class PanelController: NSObject, NSWindowDelegate {
     static let shared = PanelController()
     let state = PanelState()
-    private var panel: QuickPanel!
+    private(set) var panel: QuickPanel!
     private var monitor: Any?
     private var authenticating = false
+    /// The app that was in front when the panel opened; it gets focus back
+    /// (and the paste) when the panel closes.
+    private var previousApp: NSRunningApplication?
+    let images = NSCache<NSNumber, NSImage>()
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// Builds the panel ahead of time so the first ⇧⌘V opens it at once.
+    func prepare() {
+        if panel == nil { build() }
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
     private func build() {
         let p = QuickPanel(contentRect: NSRect(x: 0, y: 0, width: 820, height: 540),
-                           styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView, .resizable],
-                           backing: .buffered, defer: true)
-        p.titleVisibility = .hidden
-        p.titlebarAppearsTransparent = true
-        for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { p.standardWindowButton(b)?.isHidden = true }
-        p.isMovableByWindowBackground = true
+                           styleMask: [.borderless, .nonactivatingPanel, .resizable, .fullSizeContentView],
+                           backing: .buffered, defer: false)
+        p.isMovableByWindowBackground = false
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         p.hidesOnDeactivate = false
@@ -96,11 +144,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         p.minSize = NSSize(width: 640, height: 400)
         p.delegate = self
         p.setFrameAutosaveName("TuckQuickPanel")
-        let host = NSHostingView(rootView: QuickPanelView(state: state, actions: self).environmentObject(AppModel.shared))
-        host.wantsLayer = true
-        host.layer?.cornerRadius = 16
-        host.layer?.masksToBounds = true
-        p.contentView = host
+        p.contentView = NSHostingView(rootView: QuickPanelView(state: state, actions: self).environmentObject(AppModel.shared))
         panel = p
     }
 
@@ -108,22 +152,45 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func show(filter: KindFilter = .all) {
         if panel == nil { build() }
-        state.targetAppName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the front app"
-        state.query = ""
-        state.filter = filter
-        state.refresh()
+        let front = NSWorkspace.shared.frontmostApplication
+        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        state.targetAppName = previousApp?.localizedName ?? "the front app"
+        state.reset(filter: filter)
         if !panel.isVisible { positionOnActiveScreen() }
+        // Tuck becomes the active app while the panel is open, so every key
+        // (⌘1–9, ⌘⌫ and ⌥⌫ in the search…) and click goes straight to it rather than to the
+        // app underneath. Focus goes back to that app when the panel closes.
+        NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        panel.invalidateShadow()
         state.focusToken = UUID()
         installKeys()
     }
 
-    func hide() {
+    /// Closes the panel. With `restoreFocus`, the app that was in front before
+    /// gets focus back (not when the user clicked into another app).
+    func hide(restoreFocus: Bool = true) {
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         state.revealed = [:]
+        images.removeAllObjects()
+        let otherWindows = NSApp.windows.contains { $0 !== panel && $0.isVisible && $0.canBecomeMain }
+        if restoreFocus, !otherWindows, let app = previousApp, !app.isTerminated {
+            app.activate()
+        }
+    }
+
+    /// Hides the panel and waits (briefly) until the previous app is in front
+    /// again, so a ⌘V lands there.
+    func handBack() async {
+        let app = previousApp
+        hide(restoreFocus: true)
+        guard let app else { return }
+        for _ in 0..<30 where !app.isActive {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
     }
 
     private func positionOnActiveScreen() {
@@ -131,13 +198,16 @@ final class PanelController: NSObject, NSWindowDelegate {
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         guard let vf = screen?.visibleFrame else { panel.center(); return }
         var f = panel.frame
+        f.size.width = min(f.width, vf.width - 40)
+        f.size.height = min(f.height, vf.height - 40)
         f.origin.x = vf.midX - f.width / 2
         f.origin.y = vf.minY + vf.height * 0.58 - f.height / 2
         panel.setFrame(f, display: false)
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        if !authenticating { hide() }
+        // Something else took focus (a click in another app): just close.
+        if !authenticating { hide(restoreFocus: false) }
     }
 
     // MARK: Keyboard
@@ -151,8 +221,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func handle(_ e: NSEvent) -> Bool {
-        let cmd = e.modifierFlags.contains(.command)
-        let opt = e.modifierFlags.contains(.option)
+        let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let cmd = flags.contains(.command)
+        let opt = flags.contains(.option)
         switch Int(e.keyCode) {
         case kVK_DownArrow: state.move(1); return true
         case kVK_UpArrow: state.move(-1); return true
@@ -160,15 +231,20 @@ final class PanelController: NSObject, NSWindowDelegate {
         case kVK_PageUp: state.move(-8); return true
         case kVK_Return, kVK_ANSI_KeypadEnter: pasteCurrent(plain: opt); return true
         case kVK_Escape:
-            if state.query.isEmpty && state.filter == .all { hide() } else { state.query = ""; state.filter = .all }
+            if state.query.isEmpty && state.filter == .all { hide() } else { state.reset(filter: .all) }
+            return true
+        case kVK_Tab where !state.completions.isEmpty && !flags.contains(.shift):
+            state.accept(state.completions[min(state.completionIndex, state.completions.count - 1)])
+            return true
+        case kVK_RightArrow where !state.completions.isEmpty && flags.contains(.control),
+             kVK_LeftArrow where !state.completions.isEmpty && flags.contains(.control):
+            let n = state.completions.count
+            state.completionIndex = (state.completionIndex + (Int(e.keyCode) == kVK_RightArrow ? 1 : n - 1)) % n
             return true
         case kVK_Tab:
             let all = KindFilter.allCases
             let i = all.firstIndex(of: state.filter)!
-            state.filter = all[(i + (e.modifierFlags.contains(.shift) ? all.count - 1 : 1)) % all.count]
-            return true
-        case kVK_Delete where cmd:
-            if let c = state.current { AppModel.shared.delete(c); state.refresh() }
+            state.filter = all[(i + (flags.contains(.shift) ? all.count - 1 : 1)) % all.count]
             return true
         default: break
         }
@@ -181,12 +257,17 @@ final class PanelController: NSObject, NSWindowDelegate {
                 return true
             }
             if ch == "p", let c = state.current { togglePin(c); return true }
+            if ch == "d", let c = state.current { delete(c); return true }
             if ch == "w" { hide(); return true }
         }
         return false
     }
 
     // MARK: Actions
+
+    func select(_ i: Int) {
+        if state.selection != i { state.selection = i }
+    }
 
     func pasteCurrent(plain: Bool) {
         guard let c = state.current else { return }
@@ -196,9 +277,12 @@ final class PanelController: NSObject, NSWindowDelegate {
     func paste(_ c: Clip, plain: Bool) {
         authenticating = c.isSecret && !AppModel.shared.isUnlocked(c)
         Task { @MainActor in
-            let ok = await AppModel.shared.paste(c, plain: plain, beforePaste: { self.hide() })
+            let ok = await AppModel.shared.paste(c, plain: plain, beforePaste: { await self.handBack() })
             authenticating = false
-            if !ok { state.flash("Touch ID cancelled") }
+            if !ok {
+                state.flash("Touch ID cancelled")
+                if isVisible { panel.makeKeyAndOrderFront(nil) }
+            }
             if ok && (AppModel.shared.prefs.pasteMode == .copy || !Paster.isTrusted) {
                 ToastWindow.shared.show("Copied. Press ⌘V to paste.")
             }
@@ -211,6 +295,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         if let i = state.results.firstIndex(where: { $0.id == c.id }) { state.selection = i }
     }
 
+    func delete(_ c: Clip) {
+        let i = state.selection
+        AppModel.shared.delete(c)
+        state.refresh()
+        state.selection = min(i, max(0, state.results.count - 1))
+    }
+
     func unlock(_ c: Clip) {
         if state.revealed[c.id] != nil {
             AppModel.shared.lock(c)
@@ -221,9 +312,19 @@ final class PanelController: NSObject, NSWindowDelegate {
         Task { @MainActor in
             let v = await AppModel.shared.reveal(c, reason: "show your \(c.title.lowercased())")
             authenticating = false
+            NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
             if let v { state.revealed[c.id] = v } else { state.flash("Touch ID cancelled") }
         }
+    }
+
+    /// Image previews are decoded once per panel opening.
+    func image(for c: Clip) -> NSImage? {
+        let key = NSNumber(value: c.id)
+        if let img = images.object(forKey: key) { return img }
+        guard let url = AppModel.shared.store.imageURL(for: c), let img = NSImage(contentsOf: url) else { return nil }
+        images.setObject(img, forKey: key)
+        return img
     }
 }
 
@@ -241,16 +342,22 @@ struct QuickPanelView: View {
             Divider().overlay(Brand.line)
             filterBar
             Divider().overlay(Brand.line)
-            HSplitView {
-                list.frame(minWidth: 300, idealWidth: 440)
-                preview.frame(minWidth: 260)
+            HStack(spacing: 0) {
+                ClipList(results: state.results, selection: state.selection, terms: state.terms,
+                         emptyText: emptyText, actions: actions)
+                    .frame(minWidth: 300, idealWidth: 430, maxWidth: 460)
+                Divider().overlay(Brand.line)
+                PreviewPane(clip: state.current, revealed: state.current.flatMap { state.revealed[$0.id] },
+                            unlocked: state.current.map(model.isUnlocked) ?? false,
+                            target: pasteTarget, actions: actions)
+                    .frame(minWidth: 260, maxWidth: .infinity)
             }
             Divider().overlay(Brand.line)
             footer
         }
-        .background(Brand.window)
-        .ignoresSafeArea()
         .foregroundStyle(Brand.ink)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Brand.window))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Brand.line))
         .overlay(alignment: .bottom) {
             if let t = state.toast {
                 Text(t).font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).padding(.vertical, 9)
@@ -263,6 +370,16 @@ struct QuickPanelView: View {
         .tint(Brand.persimmon)
     }
 
+    private var pasteTarget: String {
+        model.prefs.pasteMode == .paste && Paster.isTrusted ? "Paste into \(state.targetAppName)" : "Copy"
+    }
+
+    private var emptyText: String {
+        let q = state.query.trimmingCharacters(in: .whitespaces)
+        if q.isEmpty && state.filter == .all { return "Copy something and it shows up here." }
+        return q.isEmpty ? "No \(state.filter.title.lowercased()) clips yet." : "Nothing matches “\(q)”. Press esc to clear."
+    }
+
     private var searchBar: some View {
         HStack(spacing: 12) {
             Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(Brand.muted)
@@ -270,35 +387,65 @@ struct QuickPanelView: View {
                 .textFieldStyle(.plain).font(.system(size: 18)).focused($searchFocused)
             HStack(spacing: 4) {
                 ForEach(KindFilter.allCases) { f in
-                    Button { state.filter = f } label: {
-                        Text(f.title).font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(state.filter == f ? Brand.persimmon : Brand.surface))
-                            .foregroundStyle(state.filter == f ? Color.white : Brand.ink)
-                    }.buttonStyle(.plain).accessibilityAddTraits(state.filter == f ? .isSelected : [])
+                    let on = state.filter == f
+                    Text(f.title).font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(on ? Brand.persimmon : Brand.surface))
+                        .foregroundStyle(on ? Color.white : Brand.ink)
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.filter = f; state.focusToken = UUID() }
+                        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                 }
             }
         }.padding(.horizontal, 16).padding(.vertical, 13)
     }
 
-    private var filterBar: some View {
+    @ViewBuilder private var filterBar: some View {
+        if state.completions.isEmpty { operatorBar } else { completionBar }
+    }
+
+    /// Shown while a filter is being typed: pick with ⇥ or a click.
+    private var completionBar: some View {
         HStack(spacing: 6) {
-            Text("Filters").foregroundStyle(Brand.muted)
-            ForEach(["app:", "kind:code", "is:pinned", "is:secret"], id: \.self) { op in
-                Button { state.addOperator(op) } label: {
-                    Text(op).font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.line, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                }.buttonStyle(.plain)
+            Text(state.query.split(whereSeparator: \.isWhitespace).last.map { $0.hasPrefix("app:") } == true ? "Apps" : "Complete")
+                .foregroundStyle(Brand.muted)
+            ForEach(Array(state.completions.enumerated()), id: \.offset) { i, c in
+                let on = i == state.completionIndex
+                Text(c.label).font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(on ? Brand.persimmon : Brand.surface))
+                    .foregroundStyle(on ? Color.white : Brand.ink)
+                    .contentShape(Rectangle())
+                    .onTapGesture { state.accept(c) }
+                    .help(c.replacement)
             }
             Spacer()
-            Circle().fill(Color.green).frame(width: 6, height: 6)
+            Text("⇥ complete · ⌃← ⌃→ choose").foregroundStyle(Brand.muted)
+        }.font(.system(size: 12)).padding(.horizontal, 16).padding(.vertical, 7)
+    }
+
+    private var operatorBar: some View {
+        let active = Set(state.query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init))
+        return HStack(spacing: 6) {
+            Text("Filters").foregroundStyle(Brand.muted)
+            ForEach(["app:", "kind:code", "is:pinned", "is:secret"], id: \.self) { op in
+                let on = active.contains(op)
+                Text(op).font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(on ? Brand.badge : Color.clear))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.line, style: StrokeStyle(lineWidth: 1, dash: on ? [] : [3, 2])))
+                    .contentShape(Rectangle())
+                    .onTapGesture { state.toggleOperator(op) }
+                    .help(op == "app:" ? "Type an app name after app:, like app:safari" : "Show only \(op.split(separator: ":")[1]) clips")
+            }
+            Spacer()
+            Circle().fill(model.isPaused ? Color.orange : Color.green).frame(width: 6, height: 6)
             Text(statLine).foregroundStyle(Brand.muted).monospacedDigit()
         }.font(.system(size: 12)).padding(.horizontal, 16).padding(.vertical, 7)
     }
 
     private var statLine: String {
         let total = model.clips.count.formatted()
-        if state.query.trimmingCharacters(in: .whitespaces).isEmpty && state.filter == .all {
+        if SearchQuery(state.query).isEmpty && state.filter == .all {
             return model.isPaused ? "Capture paused · \(total) clips" : "\(total) clips · type to search"
         }
         let n = state.results.count
@@ -306,32 +453,72 @@ struct QuickPanelView: View {
         return "\(n) \(n == 1 ? "match" : "matches") · \(time)"
     }
 
-    private var list: some View {
+    private var footer: some View {
+        HStack(spacing: 18) {
+            hint("↩", "paste"); hint("⌥↩", "plain text"); hint("⌘1–9", "quick paste"); hint("⌘P", "pin"); hint("⌘D", "delete"); hint("⇥", "kind")
+            Spacer()
+            Text("\(state.results.count) of \(model.clips.count.formatted()) clips").monospacedDigit()
+        }.font(.system(size: 12)).foregroundStyle(Brand.muted).padding(.horizontal, 16).padding(.vertical, 9)
+    }
+
+    private func hint(_ k: String, _ label: String) -> some View {
+        HStack(spacing: 4) { Text(k).fontWeight(.semibold).foregroundStyle(Brand.ink); Text(label) }
+    }
+}
+
+// MARK: - List
+
+struct ClipList: View {
+    let results: [Clip]
+    let selection: Int
+    let terms: [String]
+    let emptyText: String
+    let actions: PanelController
+
+    var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    if state.results.isEmpty {
-                        Text(state.query.isEmpty ? "Copy something and it shows up here." : "Nothing matches “\(state.query.trimmingCharacters(in: .whitespaces))”. Press esc to clear.")
-                            .foregroundStyle(Brand.muted).frame(maxWidth: .infinity).padding(.top, 60)
+                    if results.isEmpty {
+                        Text(emptyText).foregroundStyle(Brand.muted).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity).padding(.top, 60).padding(.horizontal, 20)
                     }
-                    ForEach(Array(state.results.enumerated()), id: \.element.id) { i, c in
-                        if i == 0 || c.pinned != state.results[i - 1].pinned {
+                    ForEach(results.indices, id: \.self) { i in
+                        let c = results[i]
+                        if i == 0 || c.pinned != results[i - 1].pinned {
                             Text(c.pinned ? "Pinned" : "Recent").font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(Brand.muted).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
                         }
-                        row(c, index: i).id(c.id)
+                        ClipRow(clip: c, index: i, selected: i == selection, terms: terms, actions: actions)
+                            .equatable()
+                            .id(c.id)
                     }
                 }.padding(8)
             }
-            .onChange(of: state.selection) { _, i in
-                if state.results.indices.contains(i) { proxy.scrollTo(state.results[i].id) }
+            .onChange(of: selection) { _, i in
+                guard results.indices.contains(i) else { return }
+                proxy.scrollTo(results[i].id)
             }
         }
     }
+}
 
-    private func row(_ c: Clip, index i: Int) -> some View {
-        let on = i == state.selection
-        return HStack(spacing: 10) {
+struct ClipRow: View, Equatable {
+    let clip: Clip
+    let index: Int
+    let selected: Bool
+    let terms: [String]
+    let actions: PanelController
+
+    nonisolated static func == (a: ClipRow, b: ClipRow) -> Bool {
+        a.index == b.index && a.selected == b.selected && a.terms == b.terms && a.clip.id == b.clip.id
+            && a.clip.pinned == b.clip.pinned && a.clip.used == b.clip.used && a.clip.title == b.clip.title
+            && a.clip.app == b.clip.app
+    }
+
+    var body: some View {
+        let c = clip, on = selected
+        HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7)
                     .fill(on ? Color.white.opacity(0.18) : (c.isSecret ? Brand.secretBadge : Brand.badge))
@@ -343,38 +530,51 @@ struct QuickPanelView: View {
                 }
             }.frame(width: 28, height: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text(highlighted(c.title, terms: state.terms, selected: on))
+                Text(terms.isEmpty ? AttributedString(c.title) : highlighted(c.title, terms: terms, selected: on))
                     .font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                Text(meta(c)).font(.system(size: 11)).foregroundStyle(on ? Color(nsColor: NSColor(hex: 0xFFE3DA)) : Brand.muted).lineLimit(1)
+                Text(meta).font(.system(size: 11)).foregroundStyle(on ? Brand.onAccentMuted : Brand.muted).lineLimit(1)
             }
             Spacer(minLength: 4)
-            if i < 9 {
-                Text("⌘\(i + 1)").font(.system(size: 11)).foregroundStyle(on ? Color(nsColor: NSColor(hex: 0xFFE3DA)) : Brand.muted)
+            if index < 9 {
+                Text("⌘\(index + 1)").font(.system(size: 11)).foregroundStyle(on ? Brand.onAccentMuted : Brand.muted)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 9).fill(on ? Brand.persimmon : Color.clear))
         .foregroundStyle(on ? Color.white : Brand.ink)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { state.selection = i; actions.paste(c, plain: false) }
-        .onTapGesture { state.selection = i }
+        // Select on the first click straight away; a double-click pastes.
+        // (A plain count-2 tap gesture would hold every single click back
+        // for the double-click interval.)
+        .gesture(TapGesture(count: 2).onEnded { actions.paste(c, plain: false) })
+        .simultaneousGesture(TapGesture().onEnded { actions.select(index) })
         .contextMenu {
             Button("Paste") { actions.paste(c, plain: false) }
             if !c.isSecret && c.kind != .image { Button("Paste as Plain Text") { actions.paste(c, plain: true) } }
             Button(c.pinned ? "Unpin" : "Pin") { actions.togglePin(c) }
             Divider()
-            Button("Delete", role: .destructive) { model.delete(c); state.refresh() }
+            Button("Delete", role: .destructive) { actions.delete(c) }
         }
     }
 
-    private func meta(_ c: Clip) -> String {
-        var parts = [c.app ?? "Unknown app", relativeTime(c.used)]
-        if c.isSecret { parts.append("Touch ID") }
+    private var meta: String {
+        var parts = [clip.app ?? "Unknown app", relativeTime(clip.used)]
+        if clip.isSecret { parts.append("Touch ID") }
         return parts.joined(separator: " · ")
     }
+}
 
-    @ViewBuilder private var preview: some View {
-        if let c = state.current {
+// MARK: - Preview
+
+struct PreviewPane: View {
+    let clip: Clip?
+    let revealed: String?
+    let unlocked: Bool
+    let target: String
+    let actions: PanelController
+
+    var body: some View {
+        if let c = clip {
             VStack(alignment: .leading, spacing: 12) {
                 previewBody(c).frame(maxWidth: .infinity, maxHeight: .infinity)
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
@@ -386,15 +586,16 @@ struct QuickPanelView: View {
                     }
                 }.font(.system(size: 12))
                 HStack(spacing: 8) {
-                    Button { actions.paste(c, plain: false) } label: {
-                        Text(pasteLabel(c)).fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 34)
-                            .background(RoundedRectangle(cornerRadius: 9).fill(Brand.persimmon)).foregroundStyle(.white)
-                    }.buttonStyle(.plain)
-                    Button { actions.togglePin(c) } label: {
-                        Text(c.pinned ? "Unpin" : "Pin").frame(minWidth: 56, minHeight: 34)
-                            .background(RoundedRectangle(cornerRadius: 9).fill(Brand.surface))
-                            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Brand.line))
-                    }.buttonStyle(.plain)
+                    Text(c.isSecret && !unlocked ? "\(target) with Touch ID" : target)
+                        .fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 34)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(Brand.persimmon)).foregroundStyle(.white)
+                        .contentShape(Rectangle())
+                        .onTapGesture { actions.paste(c, plain: false) }
+                    Text(c.pinned ? "Unpin" : "Pin").frame(minWidth: 56, minHeight: 34)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(Brand.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Brand.line))
+                        .contentShape(Rectangle())
+                        .onTapGesture { actions.togglePin(c) }
                 }
             }.padding(16)
         } else {
@@ -402,17 +603,14 @@ struct QuickPanelView: View {
         }
     }
 
-    private func pasteLabel(_ c: Clip) -> String {
-        let target = model.prefs.pasteMode == .paste && Paster.isTrusted ? "Paste into \(state.targetAppName)" : "Copy"
-        return c.isSecret && !model.isUnlocked(c) ? "\(target) with Touch ID" : target
-    }
-
     private func sizeLine(_ c: Clip) -> String {
-        if c.isSecret { return model.isUnlocked(c) ? "Unlocked; locks again soon" : "Locked · Touch ID to view or paste" }
+        if c.isSecret { return unlocked ? "Unlocked; locks again soon" : "Locked · Touch ID to view or paste" }
         switch c.kind {
         case .image: return "\(c.width ?? 0) × \(c.height ?? 0) · \(ByteFormat.string(c.size))"
-        case .file: return c.body.split(separator: "\n").count == 1 ? "File reference" : "\(c.body.split(separator: "\n").count) files"
-        default: return "\(c.body.count.formatted()) characters"
+        case .file:
+            let n = c.body.split(separator: "\n").count
+            return n == 1 ? "File reference" : "\(n) files"
+        default: return "\(c.body.utf16.count.formatted()) characters"
         }
     }
 
@@ -425,21 +623,22 @@ struct QuickPanelView: View {
                     .shadow(radius: 2).padding(14)
             }
         case .image:
-            if let url = model.store.imageURL(for: c), let img = NSImage(contentsOf: url) {
-                Image(nsImage: img).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10))
+            if let img = actions.image(for: c) {
+                Image(nsImage: img).resizable().interpolation(.medium).scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("Image file missing").foregroundStyle(Brand.muted)
             }
         case .secret:
             VStack(spacing: 12) {
-                Image(systemName: state.revealed[c.id] == nil ? "lock.fill" : "lock.open.fill")
+                Image(systemName: revealed == nil ? "lock.fill" : "lock.open.fill")
                     .font(.system(size: 30)).foregroundStyle(Brand.persimmon)
-                Text(state.revealed[c.id] ?? String(repeating: "•", count: 18))
+                Text(revealed ?? String(repeating: "•", count: 18))
                     .font(.system(size: 15, weight: .medium, design: .monospaced)).textSelection(.enabled)
                     .multilineTextAlignment(.center).lineLimit(6)
                 Text("Detected: \(c.title.lowercased())").font(.system(size: 12)).foregroundStyle(Brand.muted)
-                Button(state.revealed[c.id] == nil ? "Unlock with Touch ID" : "Lock now") { actions.unlock(c) }
+                Button(revealed == nil ? "Unlock with Touch ID" : "Lock now") { actions.unlock(c) }
             }
             .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 12).fill(Brand.surface))
@@ -459,26 +658,16 @@ struct QuickPanelView: View {
             }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 12).fill(Brand.surface))
         default:
+            // Laying out a huge Text is slow; the preview shows the start.
             ScrollView {
-                Text(c.body.count > 20_000 ? String(c.body.prefix(20_000)) + "\n…" : c.body)
+                Text(c.body.utf16.count > 8_000 ? String(c.body.prefix(8_000)) + "\n…" : c.body)
                     .font(.system(size: 13, design: .monospaced)).lineSpacing(3).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading).padding(12)
             }
+            .id(c.id)
             .background(RoundedRectangle(cornerRadius: 12).fill(Brand.surface))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Brand.line))
         }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 18) {
-            hint("↩", "paste"); hint("⌥↩", "plain text"); hint("⌘1–9", "quick paste"); hint("⌘P", "pin"); hint("⌘⌫", "delete"); hint("⇥", "kind")
-            Spacer()
-            Text("\(state.results.count) of \(model.clips.count.formatted()) clips").monospacedDigit()
-        }.font(.system(size: 12)).foregroundStyle(Brand.muted).padding(.horizontal, 16).padding(.vertical, 9)
-    }
-
-    private func hint(_ k: String, _ label: String) -> some View {
-        HStack(spacing: 4) { Text(k).fontWeight(.semibold).foregroundStyle(Brand.ink); Text(label) }
     }
 }
 

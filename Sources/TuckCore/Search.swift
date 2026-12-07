@@ -13,11 +13,13 @@ public struct SearchQuery: Equatable, Sendable {
     public init(_ raw: String) {
         for token in raw.split(whereSeparator: \.isWhitespace) {
             let t = String(token)
+            // An operator still being typed (`app:`) filters nothing yet.
+            if ["app:", "kind:", "is:"].contains(t.lowercased()) { continue }
             let parts = t.split(separator: ":", maxSplits: 1).map(String.init)
             if parts.count == 2, !parts[1].isEmpty {
                 switch parts[0].lowercased() {
                 case "app":
-                    apps.append(SearchIndex.fold(parts[1]))
+                    apps.append(SearchIndex.appKey(parts[1]))
                     continue
                 case "kind":
                     if let k = ClipKind.parse(parts[1]) { kinds += k; continue }
@@ -63,6 +65,12 @@ public final class SearchIndex {
         s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 
+    /// An app name as `app:` matches it: folded, without spaces, so
+    /// `app:googlechrome` and `app:chrome` both find Google Chrome.
+    public static func appKey(_ name: String) -> String {
+        fold(name).filter { !$0.isWhitespace }
+    }
+
     private static func entry(for c: Clip) -> Entry {
         // Secrets are searchable by their label and app only, never their value.
         var text = c.title
@@ -74,7 +82,7 @@ public final class SearchIndex {
         }
         if let w = c.width, let h = c.height { text += " \(w)x\(h) \(w)×\(h)" }
         return Entry(id: c.id, kind: c.kind, pinned: c.pinned, used: c.used.timeIntervalSince1970,
-                     app: Array(fold(c.app ?? "").utf8), hay: Array(fold(text).utf8),
+                     app: Array(appKey(c.app ?? "").utf8), hay: Array(fold(text).utf8),
                      isLong: c.body.utf8.count > Store.inMemoryTextLimit)
     }
 
@@ -158,5 +166,65 @@ public enum Highlight {
             }
         }
         return best
+    }
+}
+
+/// Suggestions for the word being typed in a search: values after `app:`,
+/// `kind:` and `is:`, and the operators themselves.
+public struct QueryCompletion: Equatable, Sendable {
+    /// What the suggestion shows, like "Google Chrome".
+    public let label: String
+    /// What replaces the word being typed, like "app:googlechrome".
+    public let replacement: String
+
+    public init(label: String, replacement: String) {
+        self.label = label
+        self.replacement = replacement
+    }
+
+    public static let kinds: [(String, String)] = [
+        ("Text", "text"), ("Code", "code"), ("Links", "url"), ("Colours", "color"),
+        ("Images", "image"), ("Files", "file"), ("Secure", "secret"),
+    ]
+    public static let flags: [(String, String)] = [("Pinned", "pinned"), ("Secure", "secret")]
+
+    /// `apps` is the list of app names to offer, most used first.
+    public static func complete(_ raw: String, apps: [String], limit: Int = 8) -> [QueryCompletion] {
+        guard let last = raw.last, !last.isWhitespace,
+              let token = raw.split(whereSeparator: \.isWhitespace).last.map(String.init) else { return [] }
+        let lower = token.lowercased()
+        guard let colon = lower.firstIndex(of: ":") else {
+            guard lower.count >= 2 else { return [] }
+            return ["app:", "kind:", "is:"].filter { $0.hasPrefix(lower) }
+                .map { QueryCompletion(label: $0, replacement: $0) }
+        }
+        let op = String(lower[..<colon])
+        let typed = SearchIndex.appKey(String(lower[lower.index(after: colon)...]))
+        let options: [(String, String)]
+        switch op {
+        case "app":
+            var seen = Set<String>()
+            options = apps.compactMap { name in
+                let key = SearchIndex.appKey(name)
+                return !key.isEmpty && seen.insert(key).inserted ? (name, key) : nil
+            }
+        case "kind": options = kinds
+        case "is": options = flags
+        default: return []
+        }
+        let matches = options.filter { label, value in
+            typed.isEmpty || value.hasPrefix(typed) || SearchIndex.appKey(label).contains(typed)
+        }
+        // Nothing to suggest once the value is typed out in full.
+        if matches.contains(where: { $0.1 == typed }) { return [] }
+        return matches.prefix(limit).map { QueryCompletion(label: $0.0, replacement: op + ":" + $0.1) }
+    }
+
+    /// The search with its last word replaced by this suggestion.
+    public func applied(to raw: String) -> String {
+        var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        if !words.isEmpty { words.removeLast() }
+        words.append(replacement)
+        return words.joined(separator: " ") + (replacement.hasSuffix(":") ? "" : " ")
     }
 }

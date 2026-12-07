@@ -31,6 +31,7 @@ enum Brand {
     static let highlight = Color(nsColor: .dynamic(light: 0xFFD9CC, dark: 0x6B2E20))
     static let secretBadge = Color(nsColor: .dynamic(light: 0xFFE3DA, dark: 0x4A2219))
     static let secretInk = Color(nsColor: .dynamic(light: 0x8F2A11, dark: 0xFFB39C))
+    static let onAccentMuted = Color(nsColor: NSColor(hex: 0xFFE3DA))
     static let navSelected = Color(nsColor: .dynamic(light: 0xE4DEED, dark: 0x3A3346))
 
     static func color(for category: StorageCategory) -> Color {

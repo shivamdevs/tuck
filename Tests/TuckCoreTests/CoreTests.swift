@@ -186,9 +186,29 @@ func tempStore() throws -> Store {
         #expect(titles(s, idx.search(SearchQuery("brew"))) == ["brew update && brew upgrade"])
         #expect(titles(s, idx.search(SearchQuery("CAFE"))) == ["Café menu for Friday"])
         #expect(titles(s, idx.search(SearchQuery("app:safari"))) == ["https://github.com/shivamdevs/alm"])
+        // A bare operator, as the panel's filter chips insert it, filters nothing yet.
+        #expect(SearchQuery("app:").isEmpty)
+        #expect(SearchQuery("brew app: ").terms == ["brew"])
+        #expect(SearchQuery("app:Google Chrome").apps == ["google"])
         #expect(titles(s, idx.search(SearchQuery("kind:code origin"))) == ["git rebase -i origin/main"])
         #expect(titles(s, idx.search(SearchQuery("is:secret"))) == ["AWS access key"])
         #expect(idx.search(SearchQuery("AKIAIOSFODNN7")).isEmpty, "secret values are not searchable")
+    }
+
+    @Test func completions() {
+        let apps = ["Google Chrome", "Safari", "Slack", "safari"]
+        #expect(QueryCompletion.complete("rebase app:", apps: apps).map(\.label) == ["Google Chrome", "Safari", "Slack"])
+        #expect(QueryCompletion.complete("app:s", apps: apps).map(\.replacement) == ["app:safari", "app:slack"])
+        #expect(QueryCompletion.complete("app:chrome", apps: apps).map(\.replacement) == ["app:googlechrome"])
+        #expect(QueryCompletion.complete("app:safari", apps: apps).isEmpty)
+        #expect(QueryCompletion.complete("app:safari ", apps: apps).isEmpty)
+        #expect(QueryCompletion.complete("kind:co", apps: []).map(\.replacement) == ["kind:code", "kind:color"])
+        #expect(QueryCompletion.complete("is:", apps: []).map(\.replacement) == ["is:pinned", "is:secret"])
+        #expect(QueryCompletion.complete("ki", apps: []).map(\.replacement) == ["kind:"])
+        #expect(QueryCompletion.complete("k", apps: []).isEmpty)
+        let c = QueryCompletion(label: "Safari", replacement: "app:safari")
+        #expect(c.applied(to: "rebase app:sa") == "rebase app:safari ")
+        #expect(QueryCompletion(label: "app:", replacement: "app:").applied(to: "x ap") == "x app:")
     }
 
     @Test func longClipsUseTheTrigramIndex() throws {

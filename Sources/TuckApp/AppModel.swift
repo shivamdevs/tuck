@@ -273,7 +273,7 @@ final class AppModel: ObservableObject {
     /// Puts a clip on the pasteboard and, in paste mode, sends ⌘V to the
     /// front app. Returns false if Touch ID was cancelled.
     @discardableResult
-    func paste(_ c: Clip, plain: Bool, beforePaste: () -> Void = {}) async -> Bool {
+    func paste(_ c: Clip, plain: Bool, beforePaste: () async -> Void = {}) async -> Bool {
         let pb = NSPasteboard.general
         var secret: String?
         if c.isSecret {
@@ -309,9 +309,9 @@ final class AppModel: ObservableObject {
         }
         lastChangeCount = pb.changeCount
         if prefs.moveToTop { touch(c) }
-        beforePaste()
+        await beforePaste()
         if prefs.pasteMode == .paste && Paster.isTrusted {
-            try? await Task.sleep(nanoseconds: 70_000_000)
+            try? await Task.sleep(nanoseconds: 40_000_000)
             Paster.sendPaste()
         }
         if prefs.soundOnPaste { NSSound(named: "Tink")?.play() }

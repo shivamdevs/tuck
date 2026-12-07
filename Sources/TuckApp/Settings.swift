@@ -233,7 +233,7 @@ struct ShortcutsPane: View {
                 ("Paste as plain text", "Inside the panel", "⌥↩"),
                 ("Quick paste", "Inside the panel and the menu", "⌘1–9"),
                 ("Pin or unpin", "Inside the panel", "⌘P"),
-                ("Delete clip", "Inside the panel", "⌘⌫"),
+                ("Delete clip", "Inside the panel", "⌘D"),
                 ("Next kind filter", "Inside the panel", "⇥"),
             ]
             ForEach(Array(rows.enumerated()), id: \.offset) { i, r in

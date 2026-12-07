@@ -6,7 +6,7 @@
 
 Press **⇧⌘V** in any app, type a few letters, press **return**: the clip is pasted where you were typing.
 
-- **Fast search.** Results on every keystroke, under 10 ms across 10,000 clips (a CI benchmark checks this). Matches are highlighted. Narrow results with `app:safari`, `kind:code`, `is:pinned` or `is:secret`.
+- **Fast search.** Results on every keystroke, under 10 ms across 10,000 clips (a CI benchmark checks this). Matches are highlighted. Narrow results with `app:safari`, `kind:code`, `is:pinned` or `is:secret`; type `app:` and Tuck suggests the apps in your history.
 - **Secrets locked behind Touch ID.** Passwords from password managers, API keys, tokens, private keys and card numbers are detected on your Mac, encrypted with a key kept in your Keychain, and only shown or pasted after Touch ID (or your Mac password). One-time codes are never kept. Or choose not to save secrets at all.
 - **Storage you control.** An overall limit, a limit per category (text and code, links, images, files, secure clips), a largest image size (bigger ones are saved smaller or skipped) and a largest text size. The oldest clips go first; pinned clips are never removed.
 - **Light, dark or system** appearance.
@@ -45,9 +45,11 @@ Tuck walks you through three things:
 | Panel | ↩ / ⌥↩ | Paste / paste as plain text |
 | Panel | ⌘1–9 | Paste that clip |
 | Panel | ↑ ↓ | Move |
-| Panel | ⇥ / ⇧⇥ | Next / previous kind filter |
+| Panel | ⇥ | Complete `app:`, `kind:` or `is:` while typing one; otherwise next kind filter |
+| Panel | ⇧⇥ | Previous kind filter |
+| Panel | ⌃← ⌃→ | Choose another suggestion |
 | Panel | ⌘P | Pin or unpin |
-| Panel | ⌘⌫ | Delete |
+| Panel | ⌘D | Delete the selected clip |
 | Panel | esc | Clear the search, then close |
 
 ## Command line
