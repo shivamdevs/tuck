@@ -160,7 +160,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         // Tuck becomes the active app while the panel is open, so every key
         // (⌘1–9, ⌘⌫ and ⌥⌫ in the search…) and click goes straight to it rather than to the
         // app underneath. Focus goes back to that app when the panel closes.
-        NSApp.activate(ignoringOtherApps: true)
+        if ProcessInfo.processInfo.environment["TUCK_SELFTEST"] == nil { NSApp.activate(ignoringOtherApps: true) }
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         state.focusToken = UUID()
@@ -468,53 +468,202 @@ struct QuickPanelView: View {
 
 // MARK: - List
 
-struct ClipList: View {
+/// The clip list: a native table, so there is exactly one selection, a
+/// click selects on mouse-down and a double-click pastes with no delay.
+struct ClipList: NSViewRepresentable {
     let results: [Clip]
     let selection: Int
     let terms: [String]
     let emptyText: String
     let actions: PanelController
 
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    if results.isEmpty {
-                        Text(emptyText).foregroundStyle(Brand.muted).multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity).padding(.top, 60).padding(.horizontal, 20)
-                    }
-                    ForEach(results.indices, id: \.self) { i in
-                        let c = results[i]
-                        if i == 0 || c.pinned != results[i - 1].pinned {
-                            Text(c.pinned ? "Pinned" : "Recent").font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Brand.muted).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
-                        }
-                        ClipRow(clip: c, index: i, selected: i == selection, terms: terms, actions: actions)
-                            .equatable()
-                            .id(c.id)
-                    }
-                }.padding(8)
+    func makeCoordinator() -> Coordinator { Coordinator(actions: actions) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let c = context.coordinator
+        let table = ClipTableView()
+        table.headerView = nil
+        table.style = .plain
+        table.backgroundColor = .clear
+        table.focusRingType = .none
+        table.refusesFirstResponder = true // the search field keeps the keyboard
+        table.allowsEmptySelection = true
+        table.allowsMultipleSelection = false
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.rowHeight = 42
+        table.selectionHighlightStyle = .regular
+        let col = NSTableColumn(identifier: .init("clip"))
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.dataSource = c
+        table.delegate = c
+        table.target = c
+        table.doubleAction = #selector(Coordinator.doubleClicked(_:))
+        let menu = NSMenu()
+        menu.delegate = c
+        table.menu = menu
+        c.table = table
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.contentInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        scroll.automaticallyAdjustsContentInsets = false
+
+        let empty = NSTextField(wrappingLabelWithString: "")
+        empty.alignment = .center
+        empty.textColor = .secondaryLabelColor
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(empty)
+        NSLayoutConstraint.activate([
+            empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 60),
+            empty.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -40),
+        ])
+        c.empty = empty
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let c = context.coordinator
+        c.actions = actions
+        c.empty?.stringValue = results.isEmpty ? emptyText : ""
+        if c.results != results || c.terms != terms {
+            c.results = results
+            c.terms = terms
+            c.table?.reloadData()
+            c.shown = -1
+        }
+        c.show(selection)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+        var actions: PanelController
+        var results: [Clip] = []
+        var terms: [String] = []
+        weak var table: NSTableView?
+        weak var empty: NSTextField?
+        /// The row the table currently shows as selected.
+        var shown = -1
+        private var syncing = false
+
+        init(actions: PanelController) { self.actions = actions }
+
+        /// Makes the table's selection match the panel's.
+        func show(_ i: Int) {
+            guard let table else { return }
+            let target = results.indices.contains(i) ? i : -1
+            guard target != table.selectedRow || target != shown else { return }
+            syncing = true
+            if target < 0 { table.deselectAll(nil) } else {
+                table.selectRowIndexes([target], byExtendingSelection: false)
+                table.scrollRowToVisible(target)
             }
-            .onChange(of: selection) { _, i in
-                guard results.indices.contains(i) else { return }
-                proxy.scrollTo(results[i].id)
+            syncing = false
+            redraw(old: shown, new: target)
+        }
+
+        private func redraw(old: Int, new: Int) {
+            shown = new
+            guard let table else { return }
+            let rows = IndexSet([old, new].filter { $0 >= 0 && $0 < results.count })
+            if !rows.isEmpty { table.reloadData(forRowIndexes: rows, columnIndexes: [0]) }
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { results.count }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ClipRowView() }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            let id = NSUserInterfaceItemIdentifier("cell")
+            let content = ClipRow(clip: results[row], index: row, selected: row == tableView.selectedRow, terms: terms)
+            if let cell = tableView.makeView(withIdentifier: id, owner: nil) as? NSHostingView<ClipRow> {
+                cell.rootView = content
+                return cell
             }
+            let cell = NSHostingView(rootView: content)
+            cell.sizingOptions = []
+            cell.identifier = id
+            return cell
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard let table, !syncing, table.selectedRow != shown else { return }
+            let row = table.selectedRow
+            ClipTableView.lastSelect = DispatchTime.now().uptimeNanoseconds
+            if row >= 0 { actions.select(row) }
+            redraw(old: shown, new: row)
+        }
+
+        @objc func doubleClicked(_ sender: NSTableView) {
+            let row = sender.clickedRow
+            guard results.indices.contains(row) else { return }
+            actions.paste(results[row], plain: false)
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table, results.indices.contains(table.clickedRow) else { return }
+            let c = results[table.clickedRow]
+            func add(_ title: String, _ run: @escaping () -> Void) {
+                let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
+                let box = MenuAction(run)
+                item.target = box
+                item.representedObject = box
+                menu.addItem(item)
+            }
+            add("Paste") { [actions] in actions.paste(c, plain: false) }
+            if !c.isSecret && c.kind != .image { add("Paste as Plain Text") { [actions] in actions.paste(c, plain: true) } }
+            add(c.pinned ? "Unpin" : "Pin") { [actions] in actions.togglePin(c) }
+            menu.addItem(.separator())
+            add("Delete") { [actions] in actions.delete(c) }
         }
     }
 }
 
-struct ClipRow: View, Equatable {
+final class MenuAction: NSObject {
+    let block: () -> Void
+    init(_ block: @escaping () -> Void) { self.block = block }
+    @objc func run() { block() }
+}
+
+final class ClipTableView: NSTableView {
+    // Keep keyboard focus in the search field even after a click.
+    override var acceptsFirstResponder: Bool { false }
+    /// When the last mouse-down arrived (used by the self-test).
+    static var lastMouseDown: UInt64 = 0
+    static var lastSelect: UInt64 = 0
+    override func mouseDown(with event: NSEvent) {
+        Self.lastMouseDown = DispatchTime.now().uptimeNanoseconds
+        // Select on mouse-down. NSTableView itself only commits the
+        // selection when its click tracking ends, which feels laggy.
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        if row >= 0, event.clickCount == 1, !selectedRowIndexes.contains(row) {
+            selectRowIndexes([row], byExtendingSelection: false)
+        }
+        super.mouseDown(with: event)
+    }
+}
+
+/// Draws the selected row as a rounded persimmon bar.
+final class ClipRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+        NSColor(hex: 0xC93C1A).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
+    }
+    override var isEmphasized: Bool { get { true } set {} }
+}
+
+struct ClipRow: View {
     let clip: Clip
     let index: Int
     let selected: Bool
     let terms: [String]
-    let actions: PanelController
-
-    nonisolated static func == (a: ClipRow, b: ClipRow) -> Bool {
-        a.index == b.index && a.selected == b.selected && a.terms == b.terms && a.clip.id == b.clip.id
-            && a.clip.pinned == b.clip.pinned && a.clip.used == b.clip.used && a.clip.title == b.clip.title
-            && a.clip.app == b.clip.app
-    }
 
     var body: some View {
         let c = clip, on = selected
@@ -535,26 +684,16 @@ struct ClipRow: View, Equatable {
                 Text(meta).font(.system(size: 11)).foregroundStyle(on ? Brand.onAccentMuted : Brand.muted).lineLimit(1)
             }
             Spacer(minLength: 4)
+            if c.pinned {
+                Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(on ? Brand.onAccentMuted : Brand.muted)
+            }
             if index < 9 {
                 Text("⌘\(index + 1)").font(.system(size: 11)).foregroundStyle(on ? Brand.onAccentMuted : Brand.muted)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9).fill(on ? Brand.persimmon : Color.clear))
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(on ? Color.white : Brand.ink)
-        .contentShape(Rectangle())
-        // Select on the first click straight away; a double-click pastes.
-        // (A plain count-2 tap gesture would hold every single click back
-        // for the double-click interval.)
-        .gesture(TapGesture(count: 2).onEnded { actions.paste(c, plain: false) })
-        .simultaneousGesture(TapGesture().onEnded { actions.select(index) })
-        .contextMenu {
-            Button("Paste") { actions.paste(c, plain: false) }
-            if !c.isSecret && c.kind != .image { Button("Paste as Plain Text") { actions.paste(c, plain: true) } }
-            Button(c.pinned ? "Unpin" : "Pin") { actions.togglePin(c) }
-            Divider()
-            Button("Delete", role: .destructive) { actions.delete(c) }
-        }
     }
 
     private var meta: String {

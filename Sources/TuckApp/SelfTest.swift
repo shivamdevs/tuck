@@ -1,9 +1,10 @@
 import AppKit
-import Carbon.HIToolbox
+import SwiftUI
 import TuckCore
 
-/// `TUCK_SELFTEST=1` opens the quick panel, feeds it key events in-process
-/// and logs what happened. For development only; does nothing otherwise.
+/// `TUCK_SELFTEST=1` opens the quick panel without activating Tuck, clicks
+/// rows in-process and logs the result to $TUCK_HOME/selftest.log. For
+/// development only. It sends no key presses, so it never takes the keyboard.
 @MainActor
 enum SelfTest {
     static func runIfRequested() {
@@ -13,62 +14,49 @@ enum SelfTest {
             let pc = PanelController.shared
             var t0 = DispatchTime.now().uptimeNanoseconds
             pc.show()
-            log("show took \(ms(since: t0)) ms; key=\(pc.panel.isKeyWindow) active=\(NSApp.isActive) results=\(pc.state.results.count)")
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            log("key=\(pc.panel.isKeyWindow) active=\(NSApp.isActive) query=\(pc.state.query.debugDescription) first responder: \(String(describing: pc.panel.firstResponder.map { Swift.type(of: $0) }))")
-
-            type("abc")
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            log("after typing abc: query=\(pc.state.query.debugDescription)")
-            key(kVK_Delete, [.option])
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            log("after ⌥⌫: query=\(pc.state.query.debugDescription)")
-            pc.state.query = ""
-            try? await Task.sleep(nanoseconds: 200_000_000)
-
-            key(kVK_Tab, [])
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            log("after ⇥: filter=\(pc.state.filter)")
-            key(kVK_Escape, [])
-            try? await Task.sleep(nanoseconds: 200_000_000)
-
-            let before = pc.state.results.count
-            key(kVK_DownArrow, [])
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            log("after ↓: selection=\(pc.state.selection)")
-            post(keyCode: 2, flags: [.command], chars: "d")
+            log("show took \(ms(since: t0)) ms; results=\(pc.state.results.count)")
             try? await Task.sleep(nanoseconds: 400_000_000)
-            log("after ⌘D: results \(before) → \(pc.state.results.count)")
+            guard let table = find(ClipTableView.self, in: pc.panel.contentView) else { log("no table"); exit(1) }
+            log("table rows=\(table.numberOfRows) selected=\(Array(table.selectedRowIndexes))")
 
-            // Clicks: the "Secure" kind button (top right) and the second row.
-            let h = pc.panel.frame.height, w = pc.panel.frame.width
-            pc.state.reset(filter: .all)
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            click(NSPoint(x: w - 40, y: h - 26))
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            log("click on Secure button: filter=\(pc.state.filter)")
-            pc.state.reset(filter: .all)
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            t0 = DispatchTime.now().uptimeNanoseconds
-            click(NSPoint(x: 150, y: h - 172))
-            while pc.state.selection == 0 && DispatchTime.now().uptimeNanoseconds - t0 < 1_000_000_000 {
-                try? await Task.sleep(nanoseconds: 5_000_000)
+            for row in [2, 4, 1, 3] {
+                t0 = DispatchTime.now().uptimeNanoseconds
+                click(table, row: row)
+                while pc.state.selection != row && DispatchTime.now().uptimeNanoseconds - t0 < 1_000_000_000 {
+                    try? await Task.sleep(nanoseconds: 2_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                log("click row \(row): mouse-down reached the table \(Double(Int64(ClipTableView.lastMouseDown) - Int64(t0)) / 1e6) ms after posting; selection changed \(Double(Int64(ClipTableView.lastSelect) - Int64(ClipTableView.lastMouseDown)) / 1e6) ms after mouse-down; state.selection=\(pc.state.selection) after \(ms(since: t0)) ms; table selected=\(Array(table.selectedRowIndexes)); rows drawn selected=\(drawnSelected(table))")
             }
-            log("click on a row: selection=\(pc.state.selection) after \(ms(since: t0)) ms")
-            click(NSPoint(x: 150, y: h - 72))
+            for d in [1, 1, -1] {
+                pc.state.move(d)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                log("move \(d): state.selection=\(pc.state.selection) table=\(Array(table.selectedRowIndexes)) drawn=\(drawnSelected(table))")
+            }
+            pc.state.query = "abc"
             try? await Task.sleep(nanoseconds: 150_000_000)
-            log("click on app: chip: query=\(pc.state.query.debugDescription) results=\(pc.state.results.count)")
-            pc.state.reset(filter: .all)
-
-            t0 = DispatchTime.now().uptimeNanoseconds
-            for _ in 0..<20 { pc.state.move(1) ; pc.panel.contentView?.layoutSubtreeIfNeeded(); pc.panel.displayIfNeeded() }
-            log("20 selection moves with layout: \(ms(since: t0)) ms")
-            t0 = DispatchTime.now().uptimeNanoseconds
-            for q in ["a", "ab", "abc", "ab", "a", ""] { pc.state.query = q; pc.panel.contentView?.layoutSubtreeIfNeeded(); pc.panel.displayIfNeeded() }
-            log("6 keystrokes with layout: \(ms(since: t0)) ms")
+            log("search abc: results=\(pc.state.results.count) table rows=\(table.numberOfRows) drawn=\(drawnSelected(table))")
+            pc.state.query = "app:"
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            log("app: completions=\(pc.state.completions.map(\.label))")
+            log("double-click action set: \(table.doubleAction != nil)")
             log("done")
             exit(0)
         }
+    }
+
+    /// Rows whose SwiftUI content believes it is selected.
+    private static func drawnSelected(_ table: NSTableView) -> [Int] {
+        (0..<table.numberOfRows).filter { r in
+            (table.view(atColumn: 0, row: r, makeIfNecessary: false) as? NSHostingView<ClipRow>)?.rootView.selected == true
+        }
+    }
+
+    private static func find<T: NSView>(_ type: T.Type, in v: NSView?) -> T? {
+        guard let v else { return nil }
+        if let t = v as? T { return t }
+        for s in v.subviews { if let t = find(type, in: s) { return t } }
+        return nil
     }
 
     private static func ms(since t0: UInt64) -> String {
@@ -76,43 +64,18 @@ enum SelfTest {
     }
 
     private static func log(_ s: String) {
-        FileHandle.standardError.write(("SELFTEST " + s + "\n").data(using: .utf8)!)
+        let url = TuckPaths.root.appendingPathComponent("selftest.log")
+        let line = ("SELFTEST " + s + "\n").data(using: .utf8)!
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line); try? h.close() } else { try? line.write(to: url) }
     }
 
-    private static func click(_ p: NSPoint) {
-        let w = PanelController.shared.panel.windowNumber
+    private static func click(_ table: NSTableView, row: Int) {
+        let r = table.rect(ofRow: row)
+        let p = table.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+        let w = table.window!.windowNumber
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                           windowNumber: w, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
-                NSApp.postEvent(e, atStart: false)
-            }
-        }
-    }
-
-    private static func type(_ s: String) {
-        for ch in s {
-            post(keyCode: 0, flags: [], chars: String(ch))
-        }
-    }
-
-    private static func key(_ code: Int, _ flags: NSEvent.ModifierFlags) {
-        let chars: String
-        switch code {
-        case kVK_Delete: chars = "\u{7F}"
-        case kVK_Tab: chars = "\t"
-        case kVK_Escape: chars = "\u{1B}"
-        case kVK_DownArrow: chars = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
-        default: chars = ""
-        }
-        post(keyCode: UInt16(code), flags: flags, chars: chars)
-    }
-
-    private static func post(keyCode: UInt16, flags: NSEvent.ModifierFlags, chars: String) {
-        let w = PanelController.shared.panel.windowNumber
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
-                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w, context: nil,
-                                        characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode) {
                 NSApp.postEvent(e, atStart: false)
             }
         }
