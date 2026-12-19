@@ -11,8 +11,8 @@ cask "tuck" do
 
   app "Tuck.app"
   binary "#{appdir}/Tuck.app/Contents/Helpers/tuck"
-  zsh_completion "#{appdir}/Tuck.app/Contents/Resources/completions/_tuck"
   bash_completion "#{appdir}/Tuck.app/Contents/Resources/completions/tuck.bash"
+  zsh_completion "#{appdir}/Tuck.app/Contents/Resources/completions/_tuck"
   fish_completion "#{appdir}/Tuck.app/Contents/Resources/completions/tuck.fish"
 
   # Releases are signed ad hoc until there is a Developer ID. Without this,

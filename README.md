@@ -17,11 +17,10 @@ Press **⇧⌘V** in any app, type a few letters, press **return**: the clip is 
 ## Install
 
 ```sh
-brew tap shivamdevs/tuck https://github.com/shivamdevs/tuck
-brew install --cask shivamdevs/tuck/tuck
+brew install --cask shivamdevs/tap/tuck
 ```
 
-Use the full name: Homebrew's own catalogue has an unrelated, disabled cask called `tuck`, and a plain `brew install --cask tuck` picks that one. Once installed, `brew upgrade` follows this tap.
+Use the full name: Homebrew's own catalogue has an unrelated, disabled cask called `tuck`, and a plain `brew install --cask tuck` picks that one. Once installed, `brew upgrade` keeps it current. (Installs from the older `shivamdevs/tuck` tap keep working.)
 
 This installs `Tuck.app`, the `tuck` command and its zsh, bash and fish completions.
 
@@ -91,7 +90,7 @@ Each ad hoc build has a new signature, so macOS asks for Accessibility again aft
 
 ## Releasing
 
-Actions → **Release** → Run workflow (patch, minor or major), or push a `v*` tag. The workflow tests, builds a universal app, signs and notarizes it if the Apple secrets are set (see the comments in `.github/workflows/release.yml`), publishes a GitHub release and updates `Casks/tuck.rb`.
+Actions → **Release** → Run workflow (patch, minor or major), or push a `v*` tag. The workflow tests, builds a universal app, signs and notarizes it if the Apple secrets are set (see the comments in `.github/workflows/release.yml`), publishes a GitHub release, updates `Casks/tuck.rb`, and publishes the cask to [shivamdevs/homebrew-tap](https://github.com/shivamdevs/homebrew-tap) (needs the `TAP_DEPLOY_KEY` secret).
 
 To build on your own Mac instead of GitHub's runners, register it as a self-hosted runner and set the repository variable `MAC_RUNNER` to `self-hosted`.
 
